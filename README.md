@@ -2,10 +2,6 @@
 
 Codex 模型管理是一款面向 Windows 的 Codex 配置工具，用于以可视化方式维护自定义模型、服务商和推理能力配置。应用直接读写 Codex 的 `config.toml` 与模型目录 JSON，在完成修改的同时保留配置中的其他内容。
 
-![主界面](docs/screenshot.png)
-
-![设置面板](docs/settings.png)
-
 ## 功能特性
 
 - **模型管理**：新增、编辑、重命名和删除模型；配置模型名、显示名、推理开关、可用推理强度、默认强度、上下文窗口及图片输入。
@@ -29,8 +25,6 @@ Codex 模型管理是一款面向 Windows 的 Codex 配置工具，用于以可�
 ```text
 release\CodexModelManager\Codex Model Manager.exe
 ```
-
-也可以双击项目根目录的 `启动.cmd`。
 
 默认读取环境变量 `CODEX_HOME` 指定的目录；未设置时读取 `%USERPROFILE%\.codex`。可通过命令行指定其他目录：
 
@@ -156,7 +150,6 @@ desktop/Backend/           TOML、JSON 与模型配置读写
 tests/ConfigStoreTests/    C# 后端测试
 scripts/package.mjs        发布脚本
 build/icon.ico             应用图标
-docs/                      README 截图
 ```
 
 ## 许可证
