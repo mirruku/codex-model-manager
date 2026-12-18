@@ -1,0 +1,28 @@
+{
+  "name": "codex-model-manager",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Codex 模型管理",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build:web": "vite build",
+    "build": "npm run typecheck && npm run build:web",
+    "test": "dotnet run --project tests/ConfigStoreTests/ConfigStoreTests.csproj -c Release",
+    "start": "npm run build && dotnet run --project desktop/CodexModelManager.csproj -c Release",
+    "package:win": "npm run build && node scripts/package.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@fontsource/manrope": "5.3.2",
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.3"
+  }
+}
