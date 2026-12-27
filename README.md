@@ -4,9 +4,12 @@ Codex 模型管理是一款面向 Windows 的 Codex 配置工具，用于以可�
 
 ## 功能特性
 
-- **模型管理**：新增、编辑、重命名和删除模型；配置模型名、显示名、推理开关、可用推理强度、默认强度、上下文窗口及图片输入。
+- **模型管理**：新增、编辑、重命名和删除模型；配置模型名、显示名、推理开关、可用推理强度、默认强度、上下文窗口及图片输入。左侧列表按服务商分组。
 - **服务商管理**：维护服务商名称、Base URL、API Key 或环境变量认证。
 - **当前模型**：将选定模型设为当前模型，并同步 Codex 的模型、服务商、推理强度与上下文窗口设置。
+- **服务商错位提示**：当当前模型所属服务商与 `config.toml` 中的 `model_provider` 不一致时，界面会给出提示并可一键切回正确的服务商。
+- **统一网关**：可选的本地网关，把 Codex 收敛到一个服务商地址，按模型名转发到不同厂商，从而支持在同一对话里更换模型与服务商。
+- **开机自启**：设置中可开启，登录 Windows 后自动在后台启动统一网关。
 - **配置操作**：打开 `config.toml`、从磁盘重新载入配置；存在未保存修改时进行确认。
 - **设置**：主题颜色、界面圆角、保存行为以及 Codex 配置目录。
 - **配置安全**：仅修改应用管理的字段，写入前校验，支持失败回滚与旧文件备份。
@@ -32,13 +35,19 @@ release\CodexModelManager\Codex Model Manager.exe
 Codex Model Manager.exe --codex-home=D:\path\to\.codex
 ```
 
+以 `--gateway-only` 启动时不显示窗口，只托管统一网关，用于“开机自启”条目：
+
+```text
+Codex Model Manager.exe --gateway-only
+```
+
 保存配置后，重新启动 Codex 客户端或 CLI 即可使用新配置。
 
 ## 使用说明
 
 ### 模型
 
-左侧列表展示模型目录中的全部模型。选中模型后，可在右侧编辑以下内容：
+左侧列表按服务商分组展示模型目录，组标题为服务商名称与模型数量；同一服务商下的模型按目录顺序排列，名称重复的服务商会附带其 ID 加以区分。选中模型后，可在右侧编辑以下内容：
 
 - 模型名（模型目录中的 `slug`）
 - 显示名
@@ -77,6 +86,45 @@ Codex 当前仅支持 OpenAI Responses API。Chat Completions（`wire_api = "cha
 
 若在设置中开启“保存后设为当前模型”，每次保存都会同时将模型设为当前模型。
 
+### 服务商错位提示
+
+Codex 只保存一个当前服务商（`model_provider`），模型与服务商的对应关系保存在本应用的映射文件中。在 Codex 客户端里直接切换模型时，`model` 会变，但 `model_provider` 不会跟着变；此时请求会被发到不支持该模型名的服务商，通常表现为 400 或 429 报错，例如：
+
+```text
+The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed qwen3.8-flash.
+```
+
+界面顶部检测到这种情况会显示提示条，写明当前模型实际所属的服务商，点击右侧按钮即可把 `model_provider` 切回正确的服务商（同时写入 `model_context_window` 与 `model_reasoning_effort`）。没有未保存修改时才会直接执行，否则先询问是否放弃当前编辑。
+
+反过来，在本应用里“设为当前”或“保存并设为当前”时会同时写入模型与服务商，不会产生错位。
+
+### 统一网关
+
+Codex 只保存一个当前服务商，因此在同一个对话里无法切换厂商。开启“统一网关”后，本应用会在本机监听一个 OpenAI Responses 兼容的入口，Codex 只指向它，由网关按请求中的模型名转发到该模型所属的服务商：
+
+```text
+Codex ──► http://127.0.0.1:8790/v1 ──┬──► deepseek-flash    → api.deepseek.com
+                                     ├──► deepseek-v4-pro   → api.deepseek.com
+                                     └──► qwen3.8-flash     → 127.0.0.1:8781/v1
+```
+
+- 转发关系取自“模型 → 服务商”映射，与界面中的分组一致；上游地址与密钥同样取自 `config.toml` 中的对应服务商。
+- 流式响应原样透传（SSE 不缓冲），工具调用、推理事件等不需要额外处理。
+- 未知模型名直接返回 404，不会误发给其他服务商。
+- 网关只监听 `127.0.0.1`，不对外网开放；路径支持 `GET /v1/models`、`POST /v1/responses`。
+- 同一个服务商的请求在网关内串行执行：试用类账号通常只允许一路生成，Codex 并行发出的请求会在这里排队等待，而不是被上游拒绝。上游若仍返回排队（`RESOURCE_LIMIT`），只有等待时间很短（≤8 秒）才会自动重试一次，否则立即把 429 与原因回给客户端，避免 Codex 长时间停在“思考中”。
+
+在设置中开启后会：
+
+1. 在 `config.toml` 写入或更新 `[model_providers.codex_gateway]`（`base_url` 指向网关端口，`wire_api = "responses"`）；
+2. 把顶层 `model_provider` 指向该服务商，并写入 `preferred_auth_method = "apikey"`、`forced_login_method = "api"`；
+3. 立刻启动监听，端口可在设置中修改（1024–65535）；
+4. 之后在界面里切换当前模型时，`model_provider` 保持为网关，不再逐模型改动。
+
+关闭后会停止监听，并把 `model_provider` 还原为该模型映射的服务商。
+
+开启“开机自启”后，会在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入一条 `CodexModelManagerGateway`，登录 Windows 时以 `--gateway-only` 无窗模式在后台运行，关掉本窗口后网关仍在工作。关闭后会移除该启动项。
+
 ## 设置
 
 侧栏底部的设置面板包含以下选项：
@@ -86,9 +134,21 @@ Codex 当前仅支持 OpenAI Responses API。Chat Completions（`wire_api = "cha
 | 主题颜色 | 默认 `#5B8DEF`；支持预设颜色、系统取色器、HEX 输入和恢复默认。按钮文字与强调文字的颜色会根据所选颜色自动调整对比度。 |
 | 界面圆角 | 小、中、大三档，默认“中”。输入框、按钮、卡片与弹窗使用统一的圆角档位。 |
 | 保存后设为当前模型 | 开启后，保存任意模型都会同时将其设为当前模型；默认关闭。 |
+| 开机自启 | 开启后，登录 Windows 时自动在后台启动统一网关；默认关闭。 |
 | Codex 配置目录 | 显示当前配置目录，并可直接打开该目录。 |
 
 界面偏好保存在本机，重启后继续生效，不会写入 Codex 配置文件。
+
+## 更新日志
+
+### v1.0.1
+
+- 设置中新增开机自启功能，登录 Windows 后自动在后台启动统一网关。
+- 新增统一网关与服务商错位提示。
+
+### v1.0.0
+
+- 首个版本：模型、服务商与推理能力的可视化管理。
 
 ## 配置写回规则
 
@@ -105,6 +165,8 @@ Codex 当前仅支持 OpenAI Responses API。Chat Completions（`wire_api = "cha
 | 协议 | 新建服务商时写入 `[model_providers.<id>].wire_api = "responses"` |
 | API Key | `[model_providers.<id>].experimental_bearer_token` |
 | 环境变量 | `[model_providers.<id>].env_key` |
+| 服务商错位修复 | 顶层 `model_provider`（必要时连同 `model_context_window`、`model_reasoning_effort`） |
+| 统一网关开关 | `[model_providers.codex_gateway]` 的 `name`、`base_url`、`wire_api`，以及顶层 `model_provider`；开关、端口、自启保存在 `.codex-model-manager.json` 的 `gateway` 段 |
 
 模型能力写入 `model_catalog_json` 指向的模型目录文件；未配置该项时，使用并创建 `.codex\models.json`。设置当前模型时还会同步 `model_provider`；自定义服务商会写入 `preferred_auth_method = "apikey"` 与 `forced_login_method = "api"`。
 

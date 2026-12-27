@@ -53,6 +53,8 @@ namespace CodexModelManager.Tests
                 Test("a catalog path is added when missing, and the first model becomes active", MissingCatalogPath),
                 Test("a model can be renamed without losing its provider mapping", Rename),
                 Test("a model added to an empty catalog gets usable default instructions", EmptyCatalog),
+                Test("provider drift after switching only the model is detected and repaired", ProviderDriftRepair),
+                Test("gateway routing by model name and the settings toggle", GatewayToggle),
                 Test("TOML patch keeps comments, arrays, CRLF and quoted table names", TomlPatchTests),
             };
             foreach (var test in tests)
@@ -819,6 +821,111 @@ namespace CodexModelManager.Tests
             }
             finally
             {
+                fixture.Dispose();
+            }
+        }
+
+        private static void ProviderDriftRepair()
+        {
+            var fixture = CreateFixture();
+            try
+            {
+                var input = BaseInput();
+                input.OriginalSlug = null;
+                input.Slug = "qwen3.8-flash";
+                input.DisplayName = "Qwen 3.8 Flash";
+                input.Reasoning = false;
+                input.Efforts = new List<string>();
+                input.DefaultEffort = "";
+                input.ContextWindow = 262144;
+                input.ImageInput = false;
+                input.Provider = new ProviderInput
+                {
+                    Id = "",
+                    IsNew = true,
+                    Name = "Qoder",
+                    BaseUrl = "http://127.0.0.1:8781/v1",
+                    AuthMode = "apiKey",
+                    ApiKey = "sk-qoder-test-0001",
+                };
+                input.Activate = true;
+                var added = fixture.Store.SaveModel(input);
+                var qoderId = Model(added, "qwen3.8-flash").ProviderId;
+                AssertTrue(qoderId != "deepseek", "the new model lives on its own provider");
+                AssertEqual(qoderId, added.ActiveProvider);
+                AssertEqual(qoderId, added.ActiveModelProvider);
+
+                var driftedText = TomlPatch.PatchTopLevel(
+                    File.ReadAllText(fixture.ConfigPath, Encoding.UTF8),
+                    new Dictionary<string, object> { { "model_provider", "deepseek" } },
+                    new List<string>());
+                File.WriteAllText(fixture.ConfigPath, driftedText, new UTF8Encoding(false));
+
+                var drifted = fixture.Store.LoadState();
+                AssertEqual("qwen3.8-flash", drifted.ActiveModel);
+                AssertEqual("deepseek", drifted.ActiveProvider);
+                AssertEqual(qoderId, drifted.ActiveModelProvider);
+
+                var repaired = fixture.Store.RepairActiveProvider();
+                AssertEqual(qoderId, repaired.ActiveProvider);
+                AssertEqual(qoderId, repaired.ActiveModelProvider);
+                var config = ReadConfig(fixture);
+                AssertEqual(qoderId, Get(config, "model_provider"));
+                AssertEqual("qwen3.8-flash", Get(config, "model"));
+                AssertEqual(262144L, Get(config, "model_context_window"));
+
+                var again = fixture.Store.RepairActiveProvider();
+                AssertEqual(qoderId, again.ActiveProvider);
+                AssertEqual(qoderId, Get(ReadConfig(fixture), "model_provider"));
+            }
+            finally
+            {
+                fixture.Dispose();
+            }
+        }
+
+        private static void GatewayToggle()
+        {
+            var fixture = CreateFixture();
+            var port = 18913;
+            try
+            {
+                var enabled = fixture.Store.ApplyGateway(true, port, false);
+                AssertTrue(enabled.Enabled, "gateway should be enabled");
+                AssertEqual(port, enabled.Port);
+                var config = ReadConfig(fixture);
+                AssertEqual("codex_gateway", Get(config, "model_provider"));
+                var gatewayTable = ReadProvider(config, "codex_gateway");
+                AssertEqual("http://127.0.0.1:" + port + "/v1", Get(gatewayTable, "base_url"));
+                AssertEqual("responses", Get(gatewayTable, "wire_api"));
+
+                var mapping = ReadMapping(fixture);
+                AssertEqual(true, mapping["gateway"]["enabled"].Value<bool>());
+                AssertEqual(port, mapping["gateway"]["port"].Value<int>());
+                AssertEqual("deepseek", mapping["providers"]["deepseek-flash"].Value<string>());
+
+                var state = fixture.Store.LoadState();
+                AssertTrue(state.Gateway.Enabled, "state reflects the enabled gateway");
+                AssertEqual("codex_gateway", state.ActiveModelProvider);
+
+                var target = fixture.Store.ResolveGatewayTarget("deepseek-flash");
+                AssertTrue(target != null, "mapped model resolves to its provider");
+                AssertEqual("deepseek", target.ProviderId);
+                AssertEqual("https://api.deepseek.com/", target.BaseUrl);
+                AssertEqual(Secret, target.Token);
+                AssertEqual(null, fixture.Store.ResolveGatewayTarget("no-such-model"));
+
+                var models = fixture.Store.ListGatewayModels();
+                AssertEqual(2, models.Count);
+
+                var disabled = fixture.Store.ApplyGateway(false, port, false);
+                AssertFalse(disabled.Enabled, "gateway should be disabled");
+                AssertFalse(disabled.Running, "gateway should stop listening");
+                AssertEqual("deepseek", Get(ReadConfig(fixture), "model_provider"));
+            }
+            finally
+            {
+                fixture.Store.ApplyGateway(false, port, false);
                 fixture.Dispose();
             }
         }

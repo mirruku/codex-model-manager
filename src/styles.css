@@ -280,6 +280,43 @@ select:focus-visible {
   gap: 2px;
 }
 
+.model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-group + .model-group {
+  margin-top: 12px;
+}
+
+.model-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px 5px;
+  color: #767e85;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+}
+
+.model-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-group-count {
+  flex: none;
+  color: #626a70;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
 .model-item {
   display: flex;
   align-items: center;
@@ -989,6 +1026,58 @@ select:focus-visible {
   border-width: 2.5px;
 }
 
+/* Provider drift banner */
+
+.provider-drift {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto 18px;
+  padding: 13px 18px;
+  border: 1px solid #6b5433;
+  border-radius: var(--radius-item);
+  background: #2c261b;
+}
+
+.provider-drift-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.provider-drift-text strong {
+  color: #f2c286;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.provider-drift-text span {
+  color: #b7ada0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.provider-drift .button {
+  flex: none;
+}
+
+@media (max-width: 900px) {
+  .provider-drift {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .provider-drift .button {
+    align-self: flex-end;
+  }
+}
+
 /* Toast */
 
 .toast {
@@ -1119,6 +1208,39 @@ select:focus-visible {
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
+}
+
+.settings-hint {
+  margin: -2px 0 0;
+  color: #7d858b;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.port-input {
+  flex: none;
+  width: 108px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-status {
+  min-width: 0;
+  overflow: hidden;
+  color: #8e969c;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-status.is-error {
+  color: var(--danger);
 }
 
 .settings-row {

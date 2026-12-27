@@ -32,6 +32,14 @@ namespace CodexModelManager
             _options = options;
             var store = new CodexStore(options.CodexHome);
             _bridge = new Bridge(store);
+            try
+            {
+                store.StartGatewayFromSettings();
+            }
+            catch
+            {
+                // A busy port or a broken config must not block the window.
+            }
 
             Text = "Codex 模型";
             AutoScaleMode = AutoScaleMode.None;

@@ -1,6 +1,6 @@
 {
   "name": "codex-model-manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Codex 模型管理",
   "type": "module",

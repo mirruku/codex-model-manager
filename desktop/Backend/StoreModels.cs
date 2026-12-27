@@ -59,6 +59,8 @@ namespace CodexModelManager.Backend
         public bool HasToken { get; set; }
         public string TokenMasked { get; set; }
         public bool Builtin { get; set; }
+        /// <summary>True for the provider entry that points at the built-in gateway.</summary>
+        public bool Gateway { get; set; }
     }
 
     public sealed class ManagerState
@@ -73,14 +75,18 @@ namespace CodexModelManager.Backend
         public List<ProviderInfo> Providers { get; set; } = new List<ProviderInfo>();
         public string ActiveModel { get; set; } = "";
         public string ActiveProvider { get; set; } = "";
+        /// <summary>Service the active model is bound to; differs from ActiveProvider when the two drifted apart.</summary>
+        public string ActiveModelProvider { get; set; } = "";
         public string ActiveEffort { get; set; } = "";
         public List<string> EffortChoices { get; set; } = new List<string>();
+        public GatewayState Gateway { get; set; } = new GatewayState();
     }
 
     internal sealed class MappingFile
     {
         public int Version { get; set; } = 1;
         public Dictionary<string, string> Providers { get; set; } = new Dictionary<string, string>();
+        public GatewaySettings Gateway { get; set; } = new GatewaySettings();
     }
 
     internal static class JsonDefaults

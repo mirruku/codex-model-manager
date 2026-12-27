@@ -60,6 +60,10 @@ namespace CodexModelManager
                     return JToken.FromObject(_store.SaveModel(input), _serializer);
                 case "activateModel":
                     return JToken.FromObject(_store.ActivateModel(Argument(parameters, "slug")), _serializer);
+                case "repairActiveProvider":
+                    return JToken.FromObject(_store.RepairActiveProvider(), _serializer);
+                case "applyGateway":
+                    return JToken.FromObject(ApplyGateway(parameters), _serializer);
                 case "deleteModel":
                     return JToken.FromObject(_store.DeleteModel(Argument(parameters, "slug")), _serializer);
                 case "openConfig":
@@ -71,6 +75,22 @@ namespace CodexModelManager
                 default:
                     throw new ManagerException("未知操作");
             }
+        }
+
+        private ManagerState ApplyGateway(JToken parameters)
+        {
+            if (parameters == null) throw new ManagerException("缺少网关参数");
+            var enabled = parameters["enabled"] != null && parameters["enabled"].Value<bool>();
+            var autoStart = parameters["autoStart"] != null && parameters["autoStart"].Value<bool>();
+            var port = 8790;
+            var portToken = parameters["port"];
+            if (portToken != null)
+            {
+                int parsed;
+                if (int.TryParse(portToken.ToString(), out parsed)) port = parsed;
+            }
+            _store.ApplyGateway(enabled, port, autoStart);
+            return _store.LoadState();
         }
 
         private static string Argument(JToken parameters, string key)

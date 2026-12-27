@@ -49,7 +49,7 @@ function ProviderDraftEditor({
   const isBuiltin = provider?.builtin === true
   const providerDraft = draft.provider
   const isNewProvider = providerDraft.providerId === NEW_PROVIDER
-  const customProviders = state.providers.filter(candidate => !candidate.builtin)
+  const customProviders = state.providers.filter(candidate => !candidate.builtin && !candidate.gateway)
   const nameCounts = new Map<string, number>()
   for (const candidate of customProviders) {
     nameCounts.set(candidate.name, (nameCounts.get(candidate.name) ?? 0) + 1)

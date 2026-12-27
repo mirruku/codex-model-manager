@@ -9,6 +9,7 @@ import {
   PRESET_ACCENTS,
   normalizeAccent,
 } from '../theme.ts'
+import type { GatewayInput, GatewayState } from '../core/types.ts'
 import { Switch } from './controls.tsx'
 import { XIcon } from './icons.tsx'
 
@@ -17,9 +18,12 @@ export function SettingsDialog({
   cornerStyle,
   autoActivate,
   codexHome,
+  gateway,
+  gatewayBusy,
   onAccentChange,
   onCornerStyleChange,
   onAutoActivateChange,
+  onGatewayChange,
   onOpenConfigFolder,
   onClose,
 }: {
@@ -27,9 +31,12 @@ export function SettingsDialog({
   cornerStyle: CornerStyle
   autoActivate: boolean
   codexHome: string
+  gateway: GatewayState
+  gatewayBusy: boolean
   onAccentChange: (accent: string) => void
   onCornerStyleChange: (style: CornerStyle) => void
   onAutoActivateChange: (value: boolean) => void
+  onGatewayChange: (input: GatewayInput) => void
   onOpenConfigFolder: () => void
   onClose: () => void
 }): ReactNode {
@@ -37,6 +44,29 @@ export function SettingsDialog({
   const hexInputRef = useRef<HTMLInputElement>(null)
   const titleId = useId()
   const [hexText, setHexText] = useState(accent.toUpperCase())
+  const [portText, setPortText] = useState(String(gateway.port))
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    setPortText(String(gateway.port))
+  }, [gateway.port])
+
+  const applyPort = (text: string): void => {
+    const value = Number(text.trim())
+    if (!Number.isInteger(value) || value < 1024 || value > 65535) {
+      setPortText(String(gateway.port))
+      return
+    }
+    if (value === gateway.port) return
+    onGatewayChange({ enabled: gateway.enabled, port: value, autoStart: gateway.autoStart })
+  }
+
+  const copyBaseUrl = (): void => {
+    void navigator.clipboard?.writeText(gateway.baseUrl).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    })
+  }
 
   useEffect(() => {
     setHexText(accent.toUpperCase())
@@ -168,6 +198,73 @@ export function SettingsDialog({
               labelId="auto-activate-label"
             />
           </div>
+        </section>
+
+        <div className="settings-divider" />
+
+        <section className="settings-section">
+          <h3 className="settings-section-title">统一网关</h3>
+          <div className="settings-row">
+            <span className="settings-label" id="gateway-enabled-label">启用本地网关</span>
+            <Switch
+              checked={gateway.enabled}
+              disabled={gatewayBusy}
+              onChange={checked => onGatewayChange({ enabled: checked, port: gateway.port, autoStart: gateway.autoStart })}
+              labelId="gateway-enabled-label"
+            />
+          </div>
+          <p className="settings-hint">
+            Codex 只保留一个服务商指向本地网关，请求按模型名转发到对应厂商；在 Codex 里换模型就等于换厂商，同一对话可以继续。
+          </p>
+          <div className="settings-field">
+            <span className="settings-label">监听端口</span>
+            <div className="settings-inline">
+              <input
+                className="input port-input"
+                type="text"
+                inputMode="numeric"
+                value={portText}
+                disabled={gatewayBusy}
+                spellCheck={false}
+                autoComplete="off"
+                aria-label="网关端口"
+                onChange={event => setPortText(event.target.value)}
+                onBlur={() => applyPort(portText)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') applyPort(portText)
+                }}
+              />
+              <span className={`settings-status${gateway.error ? ' is-error' : ''}`}>
+                {gateway.error
+                  ? gateway.error
+                  : gateway.running
+                    ? `运行中 · ${gateway.baseUrl}`
+                    : gateway.enabled
+                      ? '已启用，尚未运行'
+                      : '未启用'}
+              </span>
+            </div>
+          </div>
+          {gateway.running ? (
+            <div className="settings-inline">
+              <code className="settings-path" title={gateway.baseUrl}>{gateway.baseUrl}</code>
+              <button type="button" className="button secondary compact" onClick={copyBaseUrl}>
+                {copied ? '已复制' : '复制地址'}
+              </button>
+            </div>
+          ) : null}
+          <div className="settings-row">
+            <span className="settings-label" id="gateway-autostart-label">开机自启</span>
+            <Switch
+              checked={gateway.autoStart}
+              disabled={gatewayBusy}
+              onChange={checked => onGatewayChange({ enabled: gateway.enabled, port: gateway.port, autoStart: checked })}
+              labelId="gateway-autostart-label"
+            />
+          </div>
+          <p className="settings-hint">
+            开启后，登录 Windows 时自动在后台启动统一网关，无需手动打开本应用。
+          </p>
         </section>
 
         <div className="settings-divider" />

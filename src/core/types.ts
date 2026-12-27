@@ -32,6 +32,22 @@ export interface ProviderInfo {
   hasToken: boolean
   tokenMasked: string | null
   builtin: boolean
+  gateway: boolean
+}
+
+export interface GatewayState {
+  enabled: boolean
+  port: number
+  running: boolean
+  autoStart: boolean
+  baseUrl: string
+  error: string | null
+}
+
+export interface GatewayInput {
+  enabled: boolean
+  port: number
+  autoStart: boolean
 }
 
 export interface ManagerState {
@@ -45,8 +61,10 @@ export interface ManagerState {
   providers: ProviderInfo[]
   activeModel: string
   activeProvider: string
+  activeModelProvider: string
   activeEffort: string
   effortChoices: string[]
+  gateway: GatewayState
 }
 
 export interface ProviderInput {
@@ -81,6 +99,8 @@ export interface CodexApi {
   getState(): Promise<ApiResult<ManagerState>>
   saveModel(input: SaveModelInput): Promise<ApiResult<ManagerState>>
   activateModel(slug: string): Promise<ApiResult<ManagerState>>
+  repairActiveProvider(): Promise<ApiResult<ManagerState>>
+  applyGateway(input: GatewayInput): Promise<ApiResult<ManagerState>>
   deleteModel(slug: string): Promise<ApiResult<ManagerState>>
   openConfig(): Promise<ApiResult<null>>
   openConfigFolder(): Promise<ApiResult<null>>

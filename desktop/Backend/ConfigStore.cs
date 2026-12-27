@@ -119,6 +119,12 @@ namespace CodexModelManager.Backend
 
     public sealed class CodexStore
     {
+        internal const string GatewayProviderId = "codex_gateway";
+        internal const string GatewayProviderName = "Codex 网关";
+
+        private GatewayServer _gateway;
+        private readonly object _gatewayLock = new object();
+
         public string CodexHome { get; }
         public string ConfigPath { get; }
         public string BackupDir { get; }
@@ -663,6 +669,7 @@ namespace CodexModelManager.Backend
                 HasToken = tokenValue != null,
                 TokenMasked = tokenValue != null ? MaskToken(tokenValue) : null,
                 Builtin = false,
+                Gateway = id == GatewayProviderId,
             };
         }
 
@@ -788,7 +795,7 @@ namespace CodexModelManager.Backend
                 if (!slugs.Contains(pair.Key) || !providers.ById.ContainsKey(pair.Value)) continue;
                 next[pair.Key] = pair.Value;
             }
-            return new MappingFile { Version = 1, Providers = next };
+            return new MappingFile { Version = 1, Providers = next, Gateway = mapping.Gateway ?? new GatewaySettings() };
         }
 
         private static List<CatalogEntryRef> SearchableModelEntries(IEnumerable<JObject> models)
@@ -831,6 +838,8 @@ namespace CodexModelManager.Backend
         private ManagerState BuildState(Snapshot snapshot)
         {
             var providers = ResolveProviders(snapshot);
+            var gatewaySettings = snapshot.Mapping.Gateway ?? new GatewaySettings();
+            if (gatewaySettings.Port < 1024 || gatewaySettings.Port > 65535) gatewaySettings.Port = 8790;
             var activeEffort = Trimmed(TomlString(snapshot.Config.Table, "model_reasoning_effort"));
             var models = new List<ModelInfo>();
             foreach (var item in SearchableModelEntries(snapshot.Catalog.Models))
@@ -857,6 +866,15 @@ namespace CodexModelManager.Backend
             effortChoices.AddRange(DeclaredEfforts(snapshot.Config.Table));
             foreach (var model in models) effortChoices.AddRange(model.Efforts);
 
+            var activeModelProvider = providers.ActiveModel.Length > 0
+                ? (models.FirstOrDefault(model => model.Slug == providers.ActiveModel)?.ProviderId ?? providers.ActiveProvider)
+                : providers.ActiveProvider;
+            // While the gateway owns the active provider, model/provider drift is expected and harmless.
+            if (gatewaySettings.Enabled && providers.ActiveProvider == GatewayProviderId)
+            {
+                activeModelProvider = GatewayProviderId;
+            }
+
             return new ManagerState
             {
                 CodexHome = CodexHome,
@@ -869,8 +887,18 @@ namespace CodexModelManager.Backend
                 Providers = providers.List,
                 ActiveModel = providers.ActiveModel,
                 ActiveProvider = providers.ActiveProvider,
+                ActiveModelProvider = activeModelProvider,
                 ActiveEffort = activeEffort,
                 EffortChoices = SortEfforts(effortChoices),
+                Gateway = new GatewayState
+                {
+                    Enabled = gatewaySettings.Enabled,
+                    Port = gatewaySettings.Port,
+                    AutoStart = gatewaySettings.AutoStart,
+                    Running = _gateway != null && _gateway.Running,
+                    BaseUrl = "http://127.0.0.1:" + gatewaySettings.Port + "/v1",
+                    Error = _gateway == null ? null : _gateway.Error,
+                },
             };
         }
 
@@ -1249,7 +1277,7 @@ namespace CodexModelManager.Backend
             {
                 Dictionary<string, object> activationUpdates;
                 List<string> activationRemovals;
-                TopLevelActivation(slug, provider.Id, facts, customProvider, out activationUpdates, out activationRemovals);
+                TopLevelActivation(slug, ActivationProvider(snapshot, provider.Id), facts, customProvider, out activationUpdates, out activationRemovals);
                 configText = TomlPatch.PatchTopLevel(configText, activationUpdates, activationRemovals);
             }
 
@@ -1293,12 +1321,251 @@ namespace CodexModelManager.Backend
             }
             Dictionary<string, object> activationUpdates;
             List<string> activationRemovals;
-            TopLevelActivation(targetSlug, providerId, facts, customProvider, out activationUpdates, out activationRemovals);
+            TopLevelActivation(targetSlug, ActivationProvider(snapshot, providerId), facts, customProvider, out activationUpdates, out activationRemovals);
             configText = TomlPatch.PatchTopLevel(configText, activationUpdates, activationRemovals);
             ValidateConfigText(configText, "写入前的 config.toml 校验失败");
 
             var nextMapping = MaterializeMapping(snapshot.Catalog.Models, snapshot.Mapping, providers);
             nextMapping.Providers[targetSlug] = providerId;
+            Commit(new List<FileChange>
+            {
+                new FileChange { FilePath = ConfigPath, Text = configText },
+                new FileChange { FilePath = snapshot.MappingPath, Text = MappingText(nextMapping) },
+            });
+            return LoadState();
+        }
+
+        // ---------- gateway ----------
+
+        private static string ActivationProvider(Snapshot snapshot, string providerId)
+        {
+            var gateway = snapshot.Mapping.Gateway;
+            return gateway != null && gateway.Enabled ? GatewayProviderId : providerId;
+        }
+
+        private static string ProviderToken(Snapshot snapshot, string providerId)
+        {
+            object raw;
+            var providers = snapshot.Config.Table.TryGetValue("model_providers", out raw) ? raw as TomlTable : null;
+            if (providers == null) return null;
+            object entry;
+            var table = providers.TryGetValue(providerId, out entry) ? entry as TomlTable : null;
+            if (table == null) return null;
+            var token = TomlString(table, "experimental_bearer_token");
+            if (!string.IsNullOrWhiteSpace(token)) return token.Trim();
+            var envKey = Trimmed(TomlString(table, "env_key"));
+            if (envKey.Length == 0) return null;
+            var value = Environment.GetEnvironmentVariable(envKey);
+            return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        }
+
+        internal GatewayTarget ResolveGatewayTarget(string slug)
+        {
+            try
+            {
+                var target = Trimmed(slug);
+                if (target.Length == 0) return null;
+                var snapshot = ReadSnapshot();
+                var providers = ResolveProviders(snapshot);
+                var known = SearchableModelEntries(snapshot.Catalog.Models).Any(entry => entry.Slug == target);
+                if (!known) return null;
+                var providerId = FallbackProvider(target, snapshot.Mapping, providers, false);
+                if (providerId == GatewayProviderId) return null;
+                ProviderInfo info;
+                if (!providers.ById.TryGetValue(providerId, out info)) return null;
+                return new GatewayTarget
+                {
+                    ProviderId = providerId,
+                    BaseUrl = info.BaseUrl,
+                    Token = ProviderToken(snapshot, providerId),
+                };
+            }
+            catch (Exception exception)
+            {
+                GatewayLog("resolve failed: " + exception.Message);
+                return null;
+            }
+        }
+
+        internal IList<GatewayModelInfo> ListGatewayModels()
+        {
+            var result = new List<GatewayModelInfo>();
+            try
+            {
+                var snapshot = ReadSnapshot();
+                var providers = ResolveProviders(snapshot);
+                foreach (var entry in SearchableModelEntries(snapshot.Catalog.Models))
+                {
+                    var display = Trimmed(JString(entry.Entry["display_name"]));
+                    result.Add(new GatewayModelInfo
+                    {
+                        Slug = entry.Slug,
+                        DisplayName = display.Length > 0 ? display : entry.Slug,
+                        ProviderId = FallbackProvider(entry.Slug, snapshot.Mapping, providers, false),
+                    });
+                }
+            }
+            catch (Exception exception)
+            {
+                GatewayLog("catalog failed: " + exception.Message);
+            }
+            return result;
+        }
+
+        private static void GatewayLog(string message)
+        {
+            try
+            {
+                var folder = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CodexModelManager");
+                Directory.CreateDirectory(folder);
+                var file = Path.Combine(folder, "gateway.log");
+                var info = new FileInfo(file);
+                if (info.Exists && info.Length > 256 * 1024) File.Delete(file);
+                File.AppendAllText(
+                    file,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + "\r\n",
+                    new UTF8Encoding(false));
+            }
+            catch
+            {
+                // Logging must never break a request.
+            }
+        }
+
+        private void EnsureGateway(int port)
+        {
+            lock (_gatewayLock)
+            {
+                if (_gateway == null)
+                {
+                    _gateway = new GatewayServer(ResolveGatewayTarget, ListGatewayModels, GatewayLog);
+                }
+                if (_gateway.Running && _gateway.Port == port) return;
+                _gateway.Start(port);
+                if (_gateway.Error != null) GatewayLog(_gateway.Error);
+            }
+        }
+
+        private void StopGateway()
+        {
+            lock (_gatewayLock)
+            {
+                if (_gateway != null) _gateway.Stop();
+            }
+        }
+
+        /// <summary>Starts the gateway when the saved settings ask for it.</summary>
+        public bool StartGatewayFromSettings()
+        {
+            var snapshot = ReadSnapshot();
+            var gateway = snapshot.Mapping.Gateway;
+            if (gateway == null || !gateway.Enabled) return false;
+            EnsureGateway(gateway.Port >= 1024 && gateway.Port <= 65535 ? gateway.Port : 8790);
+            return _gateway != null && _gateway.Running;
+        }
+
+        public GatewayState ApplyGateway(bool enabled, int port, bool autoStart)
+        {
+            if (port < 1024 || port > 65535) throw new ManagerException("端口需要在 1024 到 65535 之间");
+            var snapshot = ReadSnapshot();
+            var providers = ResolveProviders(snapshot);
+            var mapping = MaterializeMapping(snapshot.Catalog.Models, snapshot.Mapping, providers);
+            mapping.Gateway = new GatewaySettings { Enabled = enabled, Port = port, AutoStart = autoStart };
+
+            var configText = snapshot.Config.Text;
+            if (!snapshot.Catalog.Configured)
+            {
+                configText = TomlPatch.PatchTopLevel(
+                    configText,
+                    new Dictionary<string, object> { { "model_catalog_json", PathForConfig(snapshot.Catalog.Path) } });
+            }
+
+            if (enabled)
+            {
+                configText = TomlPatch.PatchTable(
+                    configText,
+                    new List<string> { "model_providers", GatewayProviderId },
+                    new Dictionary<string, object>
+                    {
+                        { "name", GatewayProviderName },
+                        { "base_url", "http://127.0.0.1:" + port + "/v1" },
+                        { "wire_api", "responses" },
+                    },
+                    new List<string>());
+                configText = TomlPatch.PatchTopLevel(
+                    configText,
+                    new Dictionary<string, object>
+                    {
+                        { "model_provider", GatewayProviderId },
+                        { "preferred_auth_method", "apikey" },
+                        { "forced_login_method", "api" },
+                    },
+                    new List<string>());
+            }
+            else
+            {
+                var current = Trimmed(TomlString(snapshot.Config.Table, "model_provider"));
+                if (current == GatewayProviderId && providers.ActiveModel.Length > 0)
+                {
+                    var restore = FallbackProvider(providers.ActiveModel, snapshot.Mapping, providers, false);
+                    if (restore.Length > 0 && restore != GatewayProviderId)
+                    {
+                        configText = TomlPatch.PatchTopLevel(
+                            configText,
+                            new Dictionary<string, object> { { "model_provider", restore } },
+                            new List<string>());
+                    }
+                }
+            }
+
+            ValidateConfigText(configText, "写入前的 config.toml 校验失败");
+            Commit(new List<FileChange>
+            {
+                new FileChange { FilePath = ConfigPath, Text = configText },
+                new FileChange { FilePath = snapshot.MappingPath, Text = MappingText(mapping) },
+            });
+
+            GatewayAutoStart.Apply(autoStart);
+            if (enabled) EnsureGateway(port);
+            else StopGateway();
+            return LoadState().Gateway;
+        }
+
+        public ManagerState RepairActiveProvider()
+        {
+            var snapshot = ReadSnapshot();
+            var providers = ResolveProviders(snapshot);
+            var activeModel = providers.ActiveModel;
+            if (activeModel.Length == 0) throw new ManagerException("还没有设置当前模型");
+            var target = SearchableModelEntries(snapshot.Catalog.Models).FirstOrDefault(entry => entry.Slug == activeModel);
+            if (target == null) throw new ManagerException("当前模型不在模型目录中");
+
+            var providerId = FallbackProvider(activeModel, snapshot.Mapping, providers, true);
+            if (providerId == providers.ActiveProvider) return LoadState();
+            var gatewaySettings = snapshot.Mapping.Gateway;
+            if (gatewaySettings != null && gatewaySettings.Enabled) return LoadState();
+
+            var preferred = Trimmed(TomlString(snapshot.Config.Table, "model_reasoning_effort"));
+            var facts = FactsFromEntry(target.Entry, preferred.Length > 0 ? preferred : null);
+            var customProvider = !StoreConstants.ReservedProviderIds.Contains(providerId)
+                || providers.CustomTableIds.Contains(providerId);
+            var configText = snapshot.Config.Text;
+            if (!snapshot.Catalog.Configured)
+            {
+                configText = TomlPatch.PatchTopLevel(
+                    configText,
+                    new Dictionary<string, object> { { "model_catalog_json", PathForConfig(snapshot.Catalog.Path) } });
+            }
+            Dictionary<string, object> activationUpdates;
+            List<string> activationRemovals;
+            TopLevelActivation(activeModel, providerId, facts, customProvider, out activationUpdates, out activationRemovals);
+            configText = TomlPatch.PatchTopLevel(configText, activationUpdates, activationRemovals);
+            ValidateConfigText(configText, "写入前的 config.toml 校验失败");
+
+            var nextMapping = MaterializeMapping(snapshot.Catalog.Models, snapshot.Mapping, providers);
+            nextMapping.Providers[activeModel] = providerId;
             Commit(new List<FileChange>
             {
                 new FileChange { FilePath = ConfigPath, Text = configText },
@@ -1346,7 +1613,7 @@ namespace CodexModelManager.Backend
                         || providers.CustomTableIds.Contains(providerId);
                     Dictionary<string, object> activationUpdates;
                     List<string> activationRemovals;
-                    TopLevelActivation(next.Slug, providerId, facts, customProvider, out activationUpdates, out activationRemovals);
+                    TopLevelActivation(next.Slug, ActivationProvider(snapshot, providerId), facts, customProvider, out activationUpdates, out activationRemovals);
                     configText = TomlPatch.PatchTopLevel(configText, activationUpdates, activationRemovals);
                 }
             }

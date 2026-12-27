@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { bridge } from './api.ts'
-import type { ManagerState, ModelInfo } from './core/types.ts'
+import type { GatewayInput, ManagerState, ModelInfo } from './core/types.ts'
 import {
   buildSaveInput,
   defaultSelectionSlug,
@@ -243,6 +243,49 @@ export default function App(): ReactNode {
     if (!result.ok) setToast({ message: result.error, tone: 'error' })
   }
 
+  const repairProvider = async (): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    const result = await bridge.repairActiveProvider()
+    setBusy(false)
+    if (!result.ok) {
+      setToast({ message: result.error, tone: 'error' })
+      return
+    }
+    const preferred: Selection | undefined = selection?.kind === 'model' ? selection : undefined
+    commitState(result.value, preferred)
+    setToast({ message: '已切换服务商', tone: 'neutral' })
+  }
+
+  const requestRepair = (): void => {
+    if (isDirty) {
+      setLeaveConfirm({
+        run: () => {
+          setLeaveConfirm(null)
+          void repairProvider()
+        },
+      })
+    } else {
+      void repairProvider()
+    }
+  }
+
+  const changeGateway = async (input: GatewayInput): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    const result = await bridge.applyGateway(input)
+    setBusy(false)
+    if (!result.ok) {
+      setToast({ message: result.error, tone: 'error' })
+      return
+    }
+    commitState(result.value, selection?.kind === 'model' ? selection : undefined)
+    setToast({
+      message: input.enabled ? `网关已启用 · ${result.value.gateway.baseUrl}` : '网关已停用',
+      tone: 'neutral',
+    })
+  }
+
   const changeAccent = (value: string): void => {
     const normalized = normalizeAccent(value)
     if (!normalized) return
@@ -265,6 +308,34 @@ export default function App(): ReactNode {
   const deleteTarget: ModelInfo | undefined = deleteSlug
     ? state?.models.find(model => model.slug === deleteSlug)
     : undefined
+
+  const providerLabel = (id: string): string =>
+    state?.providers.find(candidate => candidate.id === id)?.name ?? id
+  const providerDrift = state
+    && state.activeModel.length > 0
+    && state.activeModelProvider.length > 0
+    && state.activeModelProvider !== state.activeProvider
+    ? {
+        model: state.models.find(model => model.slug === state.activeModel)?.displayName ?? state.activeModel,
+        current: state.activeProvider,
+        expected: state.activeModelProvider,
+      }
+    : null
+
+  const banner: ReactNode = providerDrift ? (
+    <div className="provider-drift" role="alert">
+      <div className="provider-drift-text">
+        <strong>当前模型与服务商不匹配</strong>
+        <span>
+          「{providerDrift.model}」属于服务商 {providerLabel(providerDrift.expected)}，当前 Codex 用的是{' '}
+          {providerLabel(providerDrift.current)}。在 Codex 里换模型不会同时换服务商，请求会失败。
+        </span>
+      </div>
+      <button type="button" className="button primary" onClick={requestRepair} disabled={busy}>
+        切到{providerLabel(providerDrift.expected)}
+      </button>
+    </div>
+  ) : null
 
   let content: ReactNode
   if (!state) {
@@ -319,6 +390,7 @@ export default function App(): ReactNode {
         <div className="workspace">
           <Sidebar
             models={state.models}
+            providers={state.providers}
             activeModel={state.activeModel}
             selectedSlug={selection?.kind === 'model' ? selection.slug : null}
             isNew={selection?.kind === 'new'}
@@ -331,12 +403,18 @@ export default function App(): ReactNode {
             onRefresh={requestReload}
           />
           <main className="main">
-            <div className="main-inner">{content}</div>
+            <div className="main-inner">
+              {banner}
+              {content}
+            </div>
           </main>
         </div>
       ) : (
         <main className="main main-solo">
-          <div className="main-inner">{content}</div>
+          <div className="main-inner">
+            {banner}
+            {content}
+          </div>
         </main>
       )}
 
@@ -370,9 +448,12 @@ export default function App(): ReactNode {
           cornerStyle={cornerStyle}
           autoActivate={autoActivate}
           codexHome={state?.codexHome ?? ''}
+          gateway={state?.gateway ?? { enabled: false, port: 8790, running: false, autoStart: false, baseUrl: '', error: null }}
+          gatewayBusy={busy}
           onAccentChange={changeAccent}
           onCornerStyleChange={changeCornerStyle}
           onAutoActivateChange={changeAutoActivate}
+          onGatewayChange={input => { void changeGateway(input) }}
           onOpenConfigFolder={() => { void openConfigFolder() }}
           onClose={() => setSettingsOpen(false)}
         />

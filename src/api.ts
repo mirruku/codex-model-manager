@@ -1,6 +1,7 @@
 import type {
   ApiResult,
   CodexBridge,
+  GatewayInput,
   ManagerState,
   SaveModelInput,
 } from './core/types.ts'
@@ -46,6 +47,8 @@ function createWebViewBridge(webview: WebView2): CodexBridge {
     getState: () => call<ManagerState>('getState'),
     saveModel: (input: SaveModelInput) => call<ManagerState>('saveModel', input),
     activateModel: (slug: string) => call<ManagerState>('activateModel', { slug }),
+    repairActiveProvider: () => call<ManagerState>('repairActiveProvider'),
+    applyGateway: (input: GatewayInput) => call<ManagerState>('applyGateway', input),
     deleteModel: (slug: string) => call<ManagerState>('deleteModel', { slug }),
     openConfig: () => call<null>('openConfig'),
     openConfigFolder: () => call<null>('openConfigFolder'),
@@ -59,6 +62,8 @@ const browserBridge: CodexBridge = {
   getState: () => unavailable(),
   saveModel: () => unavailable(),
   activateModel: () => unavailable(),
+  repairActiveProvider: () => unavailable(),
+  applyGateway: () => unavailable(),
   deleteModel: () => unavailable(),
   openConfig: () => unavailable(),
   openConfigFolder: () => unavailable(),

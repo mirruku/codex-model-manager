@@ -10,6 +10,7 @@ namespace CodexModelManager
         public string DebugPort { get; set; }
         public string CapturePath { get; set; }
         public bool OpenSettings { get; set; }
+        public bool GatewayOnly { get; set; }
 
         public static AppOptions Parse(string[] args)
         {
@@ -22,6 +23,11 @@ namespace CodexModelManager
                 if (argument == "--open-settings")
                 {
                     options.OpenSettings = true;
+                    continue;
+                }
+                if (argument == "--gateway-only")
+                {
+                    options.GatewayOnly = true;
                     continue;
                 }
                 var equals = argument.IndexOf('=');
