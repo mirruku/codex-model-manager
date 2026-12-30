@@ -14,9 +14,14 @@ namespace CodexModelManager.Backend
     /// <summary>Gateway settings persisted next to the provider mapping.</summary>
     internal sealed class GatewaySettings
     {
+        public const int MinTimeoutSeconds = 10;
+        public const int MaxTimeoutSeconds = 600;
+        public const int DefaultTimeoutSeconds = 180;
+
         public bool Enabled { get; set; }
         public int Port { get; set; } = 8790;
         public bool AutoStart { get; set; }
+        public int TimeoutSeconds { get; set; } = DefaultTimeoutSeconds;
     }
 
     /// <summary>Snapshot of the gateway for the UI.</summary>
@@ -26,6 +31,7 @@ namespace CodexModelManager.Backend
         public int Port { get; set; } = 8790;
         public bool Running { get; set; }
         public bool AutoStart { get; set; }
+        public int TimeoutSeconds { get; set; } = GatewaySettings.DefaultTimeoutSeconds;
         public string BaseUrl { get; set; } = "";
         public string Error { get; set; }
     }
@@ -79,6 +85,8 @@ namespace CodexModelManager.Backend
         }
 
         public int Port { get; private set; }
+
+        public int TimeoutSeconds { get; set; } = GatewaySettings.DefaultTimeoutSeconds;
 
         public string Error { get; private set; }
 
@@ -315,11 +323,15 @@ namespace CodexModelManager.Backend
             request.ContentType = Header(headers, "content-type") ?? "application/json";
             request.Accept = Header(headers, "accept") ?? "text/event-stream";
             request.AllowReadStreamBuffering = false;
-            request.Timeout = 120000;
+            var timeoutSeconds = TimeoutSeconds >= GatewaySettings.MinTimeoutSeconds && TimeoutSeconds <= GatewaySettings.MaxTimeoutSeconds
+                ? TimeoutSeconds
+                : GatewaySettings.DefaultTimeoutSeconds;
+            var timeoutMs = timeoutSeconds * 1000;
+            request.Timeout = timeoutMs;
             // A silent upstream must not hold the provider gate forever.
-            request.ReadWriteTimeout = 45000;
+            request.ReadWriteTimeout = timeoutMs;
             request.KeepAlive = false;
-            request.UserAgent = "CodexModelManager-Gateway/1.0";
+            ForwardClientHeaders(request, headers);
             if (!string.IsNullOrEmpty(target.Token))
             {
                 request.Headers["Authorization"] = "Bearer " + target.Token;
@@ -406,6 +418,50 @@ namespace CodexModelManager.Backend
                 stream.Flush();
             }
             return 0;
+        }
+
+        private static readonly HashSet<string> SkippedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Host", "Connection", "Keep-Alive", "Proxy-Connection", "Transfer-Encoding",
+            "Content-Length", "Content-Type", "Content-Encoding", "Accept", "Accept-Encoding",
+            "Expect", "Upgrade", "TE", "Trailer", "Proxy-Authenticate", "Proxy-Authorization",
+            "Authorization", "Cookie", "Set-Cookie", "User-Agent", "Referer",
+        };
+
+        /// <summary>
+        /// Passes Codex's own identifying headers through unchanged so upstream providers
+        /// still see the official client instead of this gateway.
+        /// </summary>
+        private static void ForwardClientHeaders(HttpWebRequest request, IDictionary<string, string> headers)
+        {
+            var userAgent = Header(headers, "user-agent");
+            request.UserAgent = string.IsNullOrEmpty(userAgent) ? "codex_cli_rs" : userAgent;
+            var hasOriginator = false;
+            foreach (var pair in headers)
+            {
+                if (SkippedRequestHeaders.Contains(pair.Key)) continue;
+                if (string.IsNullOrEmpty(pair.Value)) continue;
+                if (string.Equals(pair.Key, "originator", StringComparison.OrdinalIgnoreCase)) hasOriginator = true;
+                try
+                {
+                    request.Headers[pair.Key] = pair.Value;
+                }
+                catch (ArgumentException)
+                {
+                    // Some headers are restricted by HttpWebRequest; keep forwarding the rest.
+                }
+            }
+            if (!hasOriginator)
+            {
+                try
+                {
+                    request.Headers["originator"] = "codex_cli_rs";
+                }
+                catch (ArgumentException)
+                {
+                    // Best-effort fallback only.
+                }
+            }
         }
 
         /// <summary>Seconds to wait when the upstream reported a queue, otherwise 0.

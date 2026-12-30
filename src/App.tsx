@@ -448,7 +448,7 @@ export default function App(): ReactNode {
           cornerStyle={cornerStyle}
           autoActivate={autoActivate}
           codexHome={state?.codexHome ?? ''}
-          gateway={state?.gateway ?? { enabled: false, port: 8790, running: false, autoStart: false, baseUrl: '', error: null }}
+          gateway={state?.gateway ?? { enabled: false, port: 8790, running: false, autoStart: false, timeoutSeconds: 180, baseUrl: '', error: null }}
           gatewayBusy={busy}
           onAccentChange={changeAccent}
           onCornerStyleChange={changeCornerStyle}

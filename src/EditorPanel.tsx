@@ -113,7 +113,7 @@ function ProviderDraftEditor({
   const showUndoClear = canClearSavedToken && providerDraft.clearToken
   const hasKeyActions = showReveal || showClear || showUndoClear
   const keyPlaceholder = providerDraft.authMode === 'env'
-    ? '例如 DEEPSEEK_API_KEY'
+    ? '例如 EXAMPLE_API_KEY'
     : showClear
       ? (provider?.tokenMasked ?? '••••••••')
       : 'API Key'
@@ -150,7 +150,7 @@ function ProviderDraftEditor({
                 className="input"
                 type="text"
                 value={providerDraft.name}
-                placeholder="例如 DeepSeek"
+                placeholder="例如 Example"
                 autoComplete="off"
                 spellCheck={false}
                 disabled={disabled}
@@ -215,7 +215,7 @@ function ProviderDraftEditor({
                   className="input"
                   type="text"
                   value={providerDraft.envKey}
-                  placeholder="例如 DEEPSEEK_API_KEY"
+                  placeholder="例如 EXAMPLE_API_KEY"
                   autoComplete="off"
                   autoCapitalize="characters"
                   spellCheck={false}
@@ -412,6 +412,7 @@ export function EditorPanel({
       <div className="editor-sheet" key={draft.originalSlug ?? '__new__'}>
         <section className="sheet-section" aria-labelledby="section-model">
           <h2 className="section-title" id="section-model">模型</h2>
+          <p className="section-hint">模型名、上下文大小、推理强度与图片输入请以服务商提供的信息为准。</p>
 
           <div className="field-row">
             <label className="field-label" htmlFor="model-slug">模型名</label>
@@ -421,7 +422,7 @@ export function EditorPanel({
                 className="input"
                 type="text"
                 value={draft.slug}
-                placeholder="例如 deepseek-v4"
+                placeholder="例如 example-model"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -442,7 +443,7 @@ export function EditorPanel({
                 className="input"
                 type="text"
                 value={draft.displayName}
-                placeholder="例如 DeepSeek V4"
+                placeholder="例如 Example Model"
                 autoComplete="off"
                 spellCheck={false}
                 disabled={busy}
@@ -554,6 +555,7 @@ export function EditorPanel({
 
         <section className="sheet-section" aria-labelledby="section-provider">
           <h2 className="section-title" id="section-provider">服务商</h2>
+          <p className="section-hint">Base URL、认证信息与模型列表请以服务商提供的信息为准。</p>
           <ProviderDraftEditor
             state={state}
             draft={draft}

@@ -40,6 +40,7 @@ export interface GatewayState {
   port: number
   running: boolean
   autoStart: boolean
+  timeoutSeconds: number
   baseUrl: string
   error: string | null
 }
@@ -48,6 +49,7 @@ export interface GatewayInput {
   enabled: boolean
   port: number
   autoStart: boolean
+  timeoutSeconds: number
 }
 
 export interface ManagerState {

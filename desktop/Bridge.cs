@@ -89,7 +89,18 @@ namespace CodexModelManager
                 int parsed;
                 if (int.TryParse(portToken.ToString(), out parsed)) port = parsed;
             }
-            _store.ApplyGateway(enabled, port, autoStart);
+            var timeoutSeconds = GatewaySettings.DefaultTimeoutSeconds;
+            var timeoutToken = parameters["timeoutSeconds"];
+            if (timeoutToken != null)
+            {
+                int parsed;
+                if (!int.TryParse(timeoutToken.ToString(), out parsed))
+                {
+                    throw new ManagerException("超时时间需要在 " + GatewaySettings.MinTimeoutSeconds + " 到 " + GatewaySettings.MaxTimeoutSeconds + " 秒之间");
+                }
+                timeoutSeconds = parsed;
+            }
+            _store.ApplyGateway(enabled, port, autoStart, timeoutSeconds);
             return _store.LoadState();
         }
 

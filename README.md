@@ -8,10 +8,10 @@ Codex 模型管理是一款面向 Windows 的 Codex 配置工具，用于以可�
 - **服务商管理**：维护服务商名称、Base URL、API Key 或环境变量认证。
 - **当前模型**：将选定模型设为当前模型，并同步 Codex 的模型、服务商、推理强度与上下文窗口设置。
 - **服务商错位提示**：当当前模型所属服务商与 `config.toml` 中的 `model_provider` 不一致时，界面会给出提示并可一键切回正确的服务商。
-- **统一网关**：可选的本地网关，把 Codex 收敛到一个服务商地址，按模型名转发到不同厂商，从而支持在同一对话里更换模型与服务商。
+- **统一网关**：可选的本地网关，把 Codex 收敛到一个服务商地址，按模型名转发到不同厂商，从而支持在同一对话里更换模型与服务商；网关透传 Codex 原始请求头，服务商在 Codex 界面中沿用官方显示名称。
 - **开机自启**：设置中可开启，登录 Windows 后自动在后台启动统一网关。
 - **配置操作**：打开 `config.toml`、从磁盘重新载入配置；存在未保存修改时进行确认。
-- **设置**：主题颜色、界面圆角、保存行为以及 Codex 配置目录。
+- **设置**：分层树状结构（左侧分类树、右侧内容区），包含主题颜色、界面圆角、保存行为、统一网关设置、Codex 配置目录以及开源许可，便于继续扩展新的设置项。
 - **配置安全**：仅修改应用管理的字段，写入前校验，支持失败回滚与旧文件备份。
 
 ## 系统要求
@@ -56,11 +56,13 @@ Codex Model Manager.exe --gateway-only
 - 上下文大小（tokens）
 - 是否支持图片输入
 
+模型名、上下文大小、推理强度与图片输入等请以服务商提供的信息为准。
+
 点击“添加模型”创建新模型，点击“保存”提交修改。模型至少需要保留一个；删除前会要求确认。
 
 ### 服务商与协议
 
-服务商配置包含名称、Base URL 和认证信息。认证方式支持两种：
+服务商配置包含名称、Base URL 和认证信息，具体内容请以服务商提供的信息为准。认证方式支持两种：
 
 - **API Key**：写入 `experimental_bearer_token`
 - **环境变量**：写入 `env_key`
@@ -91,7 +93,7 @@ Codex 当前仅支持 OpenAI Responses API。Chat Completions（`wire_api = "cha
 Codex 只保存一个当前服务商（`model_provider`），模型与服务商的对应关系保存在本应用的映射文件中。在 Codex 客户端里直接切换模型时，`model` 会变，但 `model_provider` 不会跟着变；此时请求会被发到不支持该模型名的服务商，通常表现为 400 或 429 报错，例如：
 
 ```text
-The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed qwen3.8-flash.
+The supported API model names are example-model-a, example-model-b, but you passed example-model-c.
 ```
 
 界面顶部检测到这种情况会显示提示条，写明当前模型实际所属的服务商，点击右侧按钮即可把 `model_provider` 切回正确的服务商（同时写入 `model_context_window` 与 `model_reasoning_effort`）。没有未保存修改时才会直接执行，否则先询问是否放弃当前编辑。
@@ -103,12 +105,14 @@ The supported API model names are deepseek-flash, deepseek-v4-pro, but you passe
 Codex 只保存一个当前服务商，因此在同一个对话里无法切换厂商。开启“统一网关”后，本应用会在本机监听一个 OpenAI Responses 兼容的入口，Codex 只指向它，由网关按请求中的模型名转发到该模型所属的服务商：
 
 ```text
-Codex ──► http://127.0.0.1:8790/v1 ──┬──► deepseek-flash    → api.deepseek.com
-                                     ├──► deepseek-v4-pro   → api.deepseek.com
-                                     └──► qwen3.8-flash     → 127.0.0.1:8781/v1
+Codex ──► http://127.0.0.1:8790/v1 ──┬──► example-model-a    → api.example.com
+                                     ├──► example-model-b    → api.example.com
+                                     └──► example-model-c    → 127.0.0.1:8781/v1
 ```
 
 - 转发关系取自“模型 → 服务商”映射，与界面中的分组一致；上游地址与密钥同样取自 `config.toml` 中的对应服务商。
+- 转发时会透传 Codex 原始的 `User-Agent`、`originator`、`session_id`、`OpenAI-Beta` 等请求头，只把 `Authorization` 替换为该服务商的密钥，因此上游看到的是官方 Codex 客户端，而不是本网关。
+- 写入的 `[model_providers.codex_gateway].name` 固定为 `OpenAI`，让 Codex 内部显示（包括左下角）保持原本的样子；旧版本写入的 `Codex 网关` 会在应用启动并启用网关时自动更正。
 - 流式响应原样透传（SSE 不缓冲），工具调用、推理事件等不需要额外处理。
 - 未知模型名直接返回 404，不会误发给其他服务商。
 - 网关只监听 `127.0.0.1`，不对外网开放；路径支持 `GET /v1/models`、`POST /v1/responses`。
@@ -118,28 +122,39 @@ Codex ──► http://127.0.0.1:8790/v1 ──┬──► deepseek-flash    �
 
 1. 在 `config.toml` 写入或更新 `[model_providers.codex_gateway]`（`base_url` 指向网关端口，`wire_api = "responses"`）；
 2. 把顶层 `model_provider` 指向该服务商，并写入 `preferred_auth_method = "apikey"`、`forced_login_method = "api"`；
-3. 立刻启动监听，端口可在设置中修改（1024–65535）；
+3. 立刻启动监听，端口可在设置中修改（1024–65535）；上游无响应超时也可在设置中调整（10–600 秒，默认 180 秒）；
 4. 之后在界面里切换当前模型时，`model_provider` 保持为网关，不再逐模型改动。
 
 关闭后会停止监听，并把 `model_provider` 还原为该模型映射的服务商。
+
+“上游无响应超时”指上游超过设定秒数没有返回任何数据时，网关中断本次请求并通知 Codex。默认 180 秒；使用高强度推理时模型可能长时间不输出，调大该值可减少流式响应中途被中断的情况。
 
 开启“开机自启”后，会在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 写入一条 `CodexModelManagerGateway`，登录 Windows 时以 `--gateway-only` 无窗模式在后台运行，关掉本窗口后网关仍在工作。关闭后会移除该启动项。
 
 ## 设置
 
-侧栏底部的设置面板包含以下选项：
+设置面板采用“左侧树状导航 + 右侧内容区”的分层结构，按分类和子项组织；后续新增设置只需在设置树中增加节点并补充对应页面。当前结构如下：
 
-| 设置项 | 说明 |
+| 分类 → 子项 | 说明 |
 | --- | --- |
-| 主题颜色 | 默认 `#5B8DEF`；支持预设颜色、系统取色器、HEX 输入和恢复默认。按钮文字与强调文字的颜色会根据所选颜色自动调整对比度。 |
-| 界面圆角 | 小、中、大三档，默认“中”。输入框、按钮、卡片与弹窗使用统一的圆角档位。 |
-| 保存后设为当前模型 | 开启后，保存任意模型都会同时将其设为当前模型；默认关闭。 |
-| 开机自启 | 开启后，登录 Windows 时自动在后台启动统一网关；默认关闭。 |
-| Codex 配置目录 | 显示当前配置目录，并可直接打开该目录。 |
+| 外观 → 主题颜色 | 默认 `#5B8DEF`；支持预设颜色、系统取色器、HEX 输入和恢复默认。按钮文字与强调文字的颜色会根据所选颜色自动调整对比度。 |
+| 外观 → 界面圆角 | 小、中、大三档，默认“中”。输入框、按钮、卡片与弹窗使用统一的圆角档位。 |
+| 行为 → 模型保存 | “保存后设为当前模型”：开启后，保存任意模型都会同时将其设为当前模型；默认关闭。 |
+| 统一网关 → 基本设置 | 启用本地网关、监听端口（1024–65535）、当前运行地址与复制、开机自启（默认关闭）。 |
+| 统一网关 → 高级设置 | 上游无响应超时：设置上游多久无数据即中断请求，单位秒，范围 10–600，默认 180；保存在 `.codex-model-manager.json` 的 `gateway.timeoutSeconds`。 |
+| 配置 → 配置目录 | 显示当前 Codex 配置目录，并可直接打开该目录。 |
+| 关于 → 开源许可 | 展示本项目地址，以及随应用分发及构建期使用的开源组件、版本、许可证与许可证全文。 |
 
 界面偏好保存在本机，重启后继续生效，不会写入 Codex 配置文件。
 
 ## 更新日志
+
+### v1.0.2
+
+- 统一网关写入的服务商显示名称恢复为 `OpenAI`，旧配置启动时自动更正；网关透传 Codex 原始请求头，避免上游将请求识别为第三方代理。
+- 设置面板重构为分层树状结构（分类 → 子项）。
+- 设置中新增上游无响应超时配置。
+- 设置中新增“关于 → 开源许可”，展示本项目地址、第三方开源组件与许可证声明。
 
 ### v1.0.1
 
@@ -166,7 +181,7 @@ Codex ──► http://127.0.0.1:8790/v1 ──┬──► deepseek-flash    �
 | API Key | `[model_providers.<id>].experimental_bearer_token` |
 | 环境变量 | `[model_providers.<id>].env_key` |
 | 服务商错位修复 | 顶层 `model_provider`（必要时连同 `model_context_window`、`model_reasoning_effort`） |
-| 统一网关开关 | `[model_providers.codex_gateway]` 的 `name`、`base_url`、`wire_api`，以及顶层 `model_provider`；开关、端口、自启保存在 `.codex-model-manager.json` 的 `gateway` 段 |
+| 统一网关开关 | `[model_providers.codex_gateway]` 的 `name`（固定为 `OpenAI`，保持 Codex 原本显示）、`base_url`、`wire_api`，以及顶层 `model_provider`；开关、端口、自启、超时保存在 `.codex-model-manager.json` 的 `gateway` 段 |
 
 模型能力写入 `model_catalog_json` 指向的模型目录文件；未配置该项时，使用并创建 `.codex\models.json`。设置当前模型时还会同步 `model_provider`；自定义服务商会写入 `preferred_auth_method = "apikey"` 与 `forced_login_method = "api"`。
 
@@ -181,6 +196,7 @@ Codex ──► http://127.0.0.1:8790/v1 ──┬──► deepseek-flash    �
 ## 技术架构
 
 - **界面**：TypeScript、React、Vite 和手写 CSS；图标为 SVG 组件。
+- **设置界面**：`src/ui/SettingsTree.tsx` 提供可递归的树状导航，`SettingsDialog.tsx` 按选中的树节点渲染内容页；新增设置只需追加树节点和页面分支。
 - **桌面外壳**：.NET Framework 4.8 WinForms，通过 Microsoft Edge WebView2 加载界面。
 - **后端**：C#，负责 TOML/JSON 读写与配置校验，使用 Tomlyn 和 Newtonsoft.Json。
 - **通信**：界面与 C# 后端通过 WebView2 的 `postMessage` 消息通道通信。
@@ -207,13 +223,18 @@ npm run package:win
 ```text
 src/                       TypeScript/React 界面
 src/core/                  共享类型与推理强度排序
+src/ui/                    通用控件、图标与设置界面（SettingsDialog、SettingsTree）
 desktop/                   WinForms/WebView2 桌面外壳与 C# 后端
-desktop/Backend/           TOML、JSON 与模型配置读写
+desktop/Backend/           TOML、JSON、模型配置读写与统一网关（ConfigStore、TomlPatch、Gateway）
 tests/ConfigStoreTests/    C# 后端测试
 scripts/package.mjs        发布脚本
 build/icon.ico             应用图标
+THIRD-PARTY-NOTICES.md     第三方开源许可声明
+third-party/               随发布附带的第三方许可证原文
 ```
 
-## 许可证
+## 许可证与致谢
 
-本项目采用 MIT License 开源，详见 [LICENSE](LICENSE)。
+本项目自身代码采用 MIT License 开源，详见 [LICENSE](LICENSE)。项目地址：https://github.com/mirruku/codex-model-manager
+
+本项目使用了多个开源项目，完整列表、版权声明及许可证全文见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，也可在应用内的“设置 → 关于 → 开源许可”中查看。发布目录会同步附带该声明文件与 `third-party/` 许可证原文。

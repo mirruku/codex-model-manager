@@ -120,7 +120,9 @@ namespace CodexModelManager.Backend
     public sealed class CodexStore
     {
         internal const string GatewayProviderId = "codex_gateway";
-        internal const string GatewayProviderName = "Codex 网关";
+        // Keep the provider label identical to the official one so Codex's own UI
+        // does not show the local gateway as a third-party provider.
+        internal const string GatewayProviderName = "OpenAI";
 
         private GatewayServer _gateway;
         private readonly object _gatewayLock = new object();
@@ -840,6 +842,10 @@ namespace CodexModelManager.Backend
             var providers = ResolveProviders(snapshot);
             var gatewaySettings = snapshot.Mapping.Gateway ?? new GatewaySettings();
             if (gatewaySettings.Port < 1024 || gatewaySettings.Port > 65535) gatewaySettings.Port = 8790;
+            if (gatewaySettings.TimeoutSeconds < GatewaySettings.MinTimeoutSeconds || gatewaySettings.TimeoutSeconds > GatewaySettings.MaxTimeoutSeconds)
+            {
+                gatewaySettings.TimeoutSeconds = GatewaySettings.DefaultTimeoutSeconds;
+            }
             var activeEffort = Trimmed(TomlString(snapshot.Config.Table, "model_reasoning_effort"));
             var models = new List<ModelInfo>();
             foreach (var item in SearchableModelEntries(snapshot.Catalog.Models))
@@ -895,6 +901,7 @@ namespace CodexModelManager.Backend
                     Enabled = gatewaySettings.Enabled,
                     Port = gatewaySettings.Port,
                     AutoStart = gatewaySettings.AutoStart,
+                    TimeoutSeconds = gatewaySettings.TimeoutSeconds,
                     Running = _gateway != null && _gateway.Running,
                     BaseUrl = "http://127.0.0.1:" + gatewaySettings.Port + "/v1",
                     Error = _gateway == null ? null : _gateway.Error,
@@ -1434,7 +1441,7 @@ namespace CodexModelManager.Backend
             }
         }
 
-        private void EnsureGateway(int port)
+        private void EnsureGateway(int port, int timeoutSeconds)
         {
             lock (_gatewayLock)
             {
@@ -1442,6 +1449,7 @@ namespace CodexModelManager.Backend
                 {
                     _gateway = new GatewayServer(ResolveGatewayTarget, ListGatewayModels, GatewayLog);
                 }
+                _gateway.TimeoutSeconds = timeoutSeconds;
                 if (_gateway.Running && _gateway.Port == port) return;
                 _gateway.Start(port);
                 if (_gateway.Error != null) GatewayLog(_gateway.Error);
@@ -1456,23 +1464,53 @@ namespace CodexModelManager.Backend
             }
         }
 
+        /// <summary>Updates a previously saved gateway table to the current provider label.</summary>
+        private void SyncGatewayProviderName(Snapshot snapshot)
+        {
+            object raw;
+            var providers = snapshot.Config.Table.TryGetValue("model_providers", out raw) ? raw as TomlTable : null;
+            if (providers == null) return;
+            object entry;
+            var table = providers.TryGetValue(GatewayProviderId, out entry) ? entry as TomlTable : null;
+            if (table == null) return;
+            if (Trimmed(TomlString(table, "name")) == GatewayProviderName) return;
+            var configText = TomlPatch.PatchTable(
+                snapshot.Config.Text,
+                new List<string> { "model_providers", GatewayProviderId },
+                new Dictionary<string, object> { { "name", GatewayProviderName } });
+            ValidateConfigText(configText, "写入前的 config.toml 校验失败");
+            Commit(new List<FileChange>
+            {
+                new FileChange { FilePath = ConfigPath, Text = configText },
+            });
+        }
+
         /// <summary>Starts the gateway when the saved settings ask for it.</summary>
         public bool StartGatewayFromSettings()
         {
             var snapshot = ReadSnapshot();
             var gateway = snapshot.Mapping.Gateway;
             if (gateway == null || !gateway.Enabled) return false;
-            EnsureGateway(gateway.Port >= 1024 && gateway.Port <= 65535 ? gateway.Port : 8790);
+            SyncGatewayProviderName(snapshot);
+            EnsureGateway(
+                gateway.Port >= 1024 && gateway.Port <= 65535 ? gateway.Port : 8790,
+                gateway.TimeoutSeconds >= GatewaySettings.MinTimeoutSeconds && gateway.TimeoutSeconds <= GatewaySettings.MaxTimeoutSeconds
+                    ? gateway.TimeoutSeconds
+                    : GatewaySettings.DefaultTimeoutSeconds);
             return _gateway != null && _gateway.Running;
         }
 
-        public GatewayState ApplyGateway(bool enabled, int port, bool autoStart)
+        public GatewayState ApplyGateway(bool enabled, int port, bool autoStart, int timeoutSeconds)
         {
             if (port < 1024 || port > 65535) throw new ManagerException("端口需要在 1024 到 65535 之间");
+            if (timeoutSeconds < GatewaySettings.MinTimeoutSeconds || timeoutSeconds > GatewaySettings.MaxTimeoutSeconds)
+            {
+                throw new ManagerException("超时时间需要在 " + GatewaySettings.MinTimeoutSeconds + " 到 " + GatewaySettings.MaxTimeoutSeconds + " 秒之间");
+            }
             var snapshot = ReadSnapshot();
             var providers = ResolveProviders(snapshot);
             var mapping = MaterializeMapping(snapshot.Catalog.Models, snapshot.Mapping, providers);
-            mapping.Gateway = new GatewaySettings { Enabled = enabled, Port = port, AutoStart = autoStart };
+            mapping.Gateway = new GatewaySettings { Enabled = enabled, Port = port, AutoStart = autoStart, TimeoutSeconds = timeoutSeconds };
 
             var configText = snapshot.Config.Text;
             if (!snapshot.Catalog.Configured)
@@ -1528,7 +1566,7 @@ namespace CodexModelManager.Backend
             });
 
             GatewayAutoStart.Apply(autoStart);
-            if (enabled) EnsureGateway(port);
+            if (enabled) EnsureGateway(port, timeoutSeconds);
             else StopGateway();
             return LoadState().Gateway;
         }

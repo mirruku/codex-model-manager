@@ -2,7 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -55,6 +58,7 @@ namespace CodexModelManager.Tests
                 Test("a model added to an empty catalog gets usable default instructions", EmptyCatalog),
                 Test("provider drift after switching only the model is detected and repaired", ProviderDriftRepair),
                 Test("gateway routing by model name and the settings toggle", GatewayToggle),
+                Test("gateway forwards Codex identity headers instead of replacing them", GatewayHeaderForwarding),
                 Test("TOML patch keeps comments, arrays, CRLF and quoted table names", TomlPatchTests),
             };
             foreach (var test in tests)
@@ -888,24 +892,38 @@ namespace CodexModelManager.Tests
         {
             var fixture = CreateFixture();
             var port = 18913;
+            var timeoutSeconds = 240;
             try
             {
-                var enabled = fixture.Store.ApplyGateway(true, port, false);
+                AssertThrows(() => fixture.Store.ApplyGateway(true, port, false, 5), "超时时间");
+                var enabled = fixture.Store.ApplyGateway(true, port, false, timeoutSeconds);
                 AssertTrue(enabled.Enabled, "gateway should be enabled");
                 AssertEqual(port, enabled.Port);
+                AssertEqual(timeoutSeconds, enabled.TimeoutSeconds);
                 var config = ReadConfig(fixture);
                 AssertEqual("codex_gateway", Get(config, "model_provider"));
                 var gatewayTable = ReadProvider(config, "codex_gateway");
+                AssertEqual("OpenAI", Get(gatewayTable, "name"));
                 AssertEqual("http://127.0.0.1:" + port + "/v1", Get(gatewayTable, "base_url"));
                 AssertEqual("responses", Get(gatewayTable, "wire_api"));
+
+                // Older builds labelled the provider "Codex 网关"; starting up should migrate that label.
+                var oldConfig = File.ReadAllText(fixture.ConfigPath, Encoding.UTF8)
+                    .Replace("name = \"OpenAI\"", "name = \"Codex 网关\"");
+                File.WriteAllText(fixture.ConfigPath, oldConfig, new UTF8Encoding(false));
+                AssertEqual("Codex 网关", Get(ReadProvider(ReadConfig(fixture), "codex_gateway"), "name"));
+                AssertTrue(fixture.Store.StartGatewayFromSettings(), "saved gateway settings should start");
+                AssertEqual("OpenAI", Get(ReadProvider(ReadConfig(fixture), "codex_gateway"), "name"));
 
                 var mapping = ReadMapping(fixture);
                 AssertEqual(true, mapping["gateway"]["enabled"].Value<bool>());
                 AssertEqual(port, mapping["gateway"]["port"].Value<int>());
+                AssertEqual(timeoutSeconds, mapping["gateway"]["timeoutSeconds"].Value<int>());
                 AssertEqual("deepseek", mapping["providers"]["deepseek-flash"].Value<string>());
 
                 var state = fixture.Store.LoadState();
                 AssertTrue(state.Gateway.Enabled, "state reflects the enabled gateway");
+                AssertEqual(timeoutSeconds, state.Gateway.TimeoutSeconds);
                 AssertEqual("codex_gateway", state.ActiveModelProvider);
 
                 var target = fixture.Store.ResolveGatewayTarget("deepseek-flash");
@@ -918,15 +936,122 @@ namespace CodexModelManager.Tests
                 var models = fixture.Store.ListGatewayModels();
                 AssertEqual(2, models.Count);
 
-                var disabled = fixture.Store.ApplyGateway(false, port, false);
+                var disabled = fixture.Store.ApplyGateway(false, port, false, timeoutSeconds);
                 AssertFalse(disabled.Enabled, "gateway should be disabled");
                 AssertFalse(disabled.Running, "gateway should stop listening");
                 AssertEqual("deepseek", Get(ReadConfig(fixture), "model_provider"));
             }
             finally
             {
-                fixture.Store.ApplyGateway(false, port, false);
+                fixture.Store.ApplyGateway(false, port, false, timeoutSeconds);
                 fixture.Dispose();
+            }
+        }
+
+        private static int FreePort()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            return port;
+        }
+
+        private static void GatewayHeaderForwarding()
+        {
+            var upstreamPort = FreePort();
+            var gatewayPort = FreePort();
+            var received = new ManualResetEventSlim(false);
+            var captured = "";
+            var upstream = new TcpListener(IPAddress.Loopback, upstreamPort);
+            upstream.Start();
+            var upstreamThread = new Thread(() =>
+            {
+                try
+                {
+                    using (var client = upstream.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    {
+                        var buffer = new byte[8192];
+                        var builder = new StringBuilder();
+                        while (builder.ToString().IndexOf("\r\n\r\n", StringComparison.Ordinal) < 0)
+                        {
+                            var read = stream.Read(buffer, 0, buffer.Length);
+                            if (read <= 0) break;
+                            builder.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                        }
+                        captured = builder.ToString();
+                        var body = Encoding.UTF8.GetBytes("event: response.completed\ndata: {}\n\n");
+                        var head = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " +
+                            body.Length + "\r\nConnection: close\r\n\r\n");
+                        stream.Write(head, 0, head.Length);
+                        stream.Write(body, 0, body.Length);
+                        stream.Flush();
+                    }
+                }
+                catch
+                {
+                    // The assertions below report anything missing from the forwarded request.
+                }
+                finally
+                {
+                    received.Set();
+                }
+            }) { IsBackground = true };
+            upstreamThread.Start();
+
+            var gateway = new GatewayServer(
+                model => new GatewayTarget
+                {
+                    ProviderId = "test",
+                    BaseUrl = "http://127.0.0.1:" + upstreamPort + "/v1",
+                    Token = "upstream-secret",
+                },
+                () => new List<GatewayModelInfo>(),
+                null);
+            try
+            {
+                AssertTrue(gateway.Start(gatewayPort), "gateway should start");
+                using (var client = new TcpClient("127.0.0.1", gatewayPort))
+                using (var stream = client.GetStream())
+                {
+                    var body = Encoding.UTF8.GetBytes("{\"model\":\"demo\"}");
+                    var request = Encoding.ASCII.GetBytes(
+                        "POST /v1/responses HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:" + gatewayPort + "\r\n" +
+                        "User-Agent: codex_cli_rs/0.178.0\r\n" +
+                        "originator: codex_cli_rs\r\n" +
+                        "session_id: session-123\r\n" +
+                        "OpenAI-Beta: responses=experimental\r\n" +
+                        "Authorization: Bearer client-dummy\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Content-Length: " + body.Length + "\r\n\r\n");
+                    stream.Write(request, 0, request.Length);
+                    stream.Write(body, 0, body.Length);
+                    stream.Flush();
+                    stream.ReadTimeout = 10000;
+                    var buffer = new byte[4096];
+                    while (true)
+                    {
+                        var read = stream.Read(buffer, 0, buffer.Length);
+                        if (read <= 0) break;
+                    }
+                }
+                AssertTrue(received.Wait(TimeSpan.FromSeconds(5)), "upstream should receive the forwarded request");
+                var lower = captured.ToLowerInvariant();
+                AssertContains(lower, "user-agent: codex_cli_rs/0.178.0");
+                AssertContains(lower, "originator: codex_cli_rs");
+                AssertContains(lower, "session_id: session-123");
+                AssertContains(lower, "openai-beta: responses=experimental");
+                AssertContains(lower, "authorization: bearer upstream-secret");
+                AssertFalse(lower.Contains("codexmodelmanager-gateway"), "the gateway must not expose its own agent name");
+                AssertFalse(lower.Contains("client-dummy"), "the client's own authorization header must not be forwarded");
+            }
+            finally
+            {
+                gateway.Dispose();
+                upstream.Stop();
             }
         }
 
